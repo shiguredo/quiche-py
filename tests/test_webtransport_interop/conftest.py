@@ -1,4 +1,4 @@
-"""webtransport-py を使った WebTransport over HTTP/3 相互運用テスト用の共通フィクスチャ。
+"""webtransport-py を使った WebTransport over HTTP/3 draft-17 の相互運用フィクスチャ。
 
 quiche-py はクライアント実装しか提供しないため、相互運用の相手サーバーとして
 webtransport-py の Server を利用する。sans-I/O 化により C++ 側はブロッキング
@@ -35,6 +35,7 @@ if WEBTRANSPORT_PY_AVAILABLE:
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
     from webtransport import HTTPVersion, Server, Session
+    from webtransport.quic import Config as QuicConfig
 
     # サーバーがセッション確立時に単方向ストリームで push する固定ペイロード。
     # テスト側 (test_webtransport_h3.py) と共有する。
@@ -90,9 +91,20 @@ if WEBTRANSPORT_PY_AVAILABLE:
             # クライアント起点 uni (stream_id % 4 == 2) → サーバー起点 uni (% 4 == 3)
             self._uni_map: dict[int, int] = {}
 
+            server.on_session_request(self._on_session_request)
             server.on_session_ready(self._on_session_ready)
             server.on_stream_data(self._on_stream_data)
             server.on_datagram(self._on_datagram)
+
+        @staticmethod
+        async def _on_session_request(
+            _session_id: int, headers: list[tuple[str, str]], _address: tuple[str, int]
+        ) -> int | None:
+            """旧ドラフトでの成功を draft-17 の成功と取り違えないようにする。"""
+            # draft-ietf-webtrans-http3-17 Section 3.2 の CONNECT トークンを検査する。
+            if dict(headers).get(":protocol") != "webtransport-h3":
+                return 405
+            return None
 
         async def _on_session_ready(self, session: Session) -> None:
             # push_payload が指定された場合のみ、セッション確立を契機に
@@ -135,10 +147,12 @@ if WEBTRANSPORT_PY_AVAILABLE:
             key_path: Path,
             *,
             push_payload: bytes | None = None,
+            enable_reset_stream_at: bool = True,
         ) -> None:
             self._cert_path = cert_path
             self._key_path = key_path
             self._push_payload = push_payload
+            self._enable_reset_stream_at = enable_reset_stream_at
             self._server: Server | None = None
             self._loop = asyncio.new_event_loop()
             self._ready = threading.Event()
@@ -186,12 +200,15 @@ if WEBTRANSPORT_PY_AVAILABLE:
             self._loop.run_forever()
 
         async def _serve(self) -> None:
+            quic_config = QuicConfig()
+            quic_config.enable_reset_stream_at = self._enable_reset_stream_at
             self._server = Server(
                 host="127.0.0.1",
                 port=0,
                 http_version=HTTPVersion.HTTP3,
                 certfile=str(self._cert_path),
                 keyfile=str(self._key_path),
+                quic_config=quic_config,
             )
             EchoServer(self._server, self._push_payload)
             await self._server.start()
@@ -210,6 +227,13 @@ if WEBTRANSPORT_PY_AVAILABLE:
         """
         cert_path, key_path = _tls_cert
         with WebtransportPyServer(cert_path, key_path) as server:
+            yield server.port
+
+    @pytest.fixture
+    def wt_server_without_reset_stream_at(_tls_cert: tuple[Path, Path]) -> Iterator[int]:
+        """draft-17 を広告するが reset_stream_at を広告しないサーバーを起動する。"""
+        cert_path, key_path = _tls_cert
+        with WebtransportPyServer(cert_path, key_path, enable_reset_stream_at=False) as server:
             yield server.port
 
     @pytest.fixture
@@ -232,6 +256,10 @@ else:
         # webtransport-py がインストールできない環境 (e2e グループ未導入) では
         # 相互運用テストを実行できないため、他のテストの実行を妨げないよう
         # ここでスキップする。
+        pytest.skip("webtransport-py が未インストールのため相互運用テストをスキップする")
+
+    @pytest.fixture
+    def wt_server_without_reset_stream_at() -> None:
         pytest.skip("webtransport-py が未インストールのため相互運用テストをスキップする")
 
     @pytest.fixture

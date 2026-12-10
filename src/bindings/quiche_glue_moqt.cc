@@ -3,6 +3,7 @@
 #include "quiche_glue.h"
 #include "quiche_glue_exports.h"
 #include "quiche_glue_sans_io.h"
+#include "quiche_glue_webtransport.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,12 +27,8 @@
 #include "absl/types/span.h"
 #include "quiche/common/http/http_header_block.h"
 #include "quiche/common/quiche_mem_slice.h"
-#include "quiche/quic/core/crypto/quic_crypto_client_config.h"
-#include "quiche/quic/core/http/quic_connection_migration_manager.h"
-#include "quiche/quic/core/http/quic_spdy_client_session.h"
 #include "quiche/quic/core/http/quic_spdy_client_stream.h"
 #include "quiche/quic/core/http/web_transport_http3.h"
-#include "quiche/quic/core/quic_config.h"
 #include "quiche/quic/core/quic_connection.h"
 #include "quiche/quic/core/quic_default_clock.h"
 #include "quiche/quic/core/quic_default_connection_helper.h"
@@ -61,6 +58,7 @@ namespace {
 
 using quiche_py::SansIoNetworkHelper;
 using quiche_py::SendQueue;
+using quiche_py::WebTransportClientSession;
 
 struct PyMoqtEventData {
   int kind = 0;
@@ -356,38 +354,14 @@ struct PyMoqtNamespaceEntry {
   std::unique_ptr<moqt::MoqtNamespaceTask> task;
 };
 
-// WebTransport 上で MOQT を扱うための HTTP/3 クライアントセッション。
-class MoqtSpdyClientSession : public quic::QuicSpdyClientSession {
- public:
-  MoqtSpdyClientSession(
-      const quic::QuicConfig& config,
-      const quic::ParsedQuicVersionVector& supported_versions,
-      quic::QuicConnection* connection, const quic::QuicServerId& server_id,
-      quic::QuicCryptoClientConfig* crypto_config)
-      : quic::QuicSpdyClientSession(
-            config, supported_versions, connection, /*visitor=*/nullptr,
-            /*writer=*/nullptr, /*migration_helper=*/nullptr,
-            quic::QuicConnectionMigrationConfig{
-                .allow_server_preferred_address = false},
-            server_id, crypto_config, quic::QuicPriorityType::kWebTransport) {}
-
-  quic::WebTransportHttp3VersionSet LocallySupportedWebTransportVersions()
-      const override {
-    return quic::kDefaultSupportedWebTransportVersions;
-  }
-
-  quic::HttpDatagramSupport LocalHttpDatagramSupport() override {
-    return quic::HttpDatagramSupport::kRfcAndDraft04;
-  }
-};
-
 class GoogleQuichePyMoqtClient : public quic::QuicClientBase {
  public:
   GoogleQuichePyMoqtClient(quic::QuicSocketAddress server_address,
                            quic::QuicServerId server_id, SendQueue* send_queue,
                            std::unique_ptr<quic::ProofVerifier> proof_verifier)
       : quic::QuicClientBase(
-            server_id, quic::CurrentSupportedHttp3Versions(), quic::QuicConfig(),
+            server_id, quic::CurrentSupportedHttp3Versions(),
+            quiche_py::MakeWebTransportConfig(),
             new quic::QuicDefaultConnectionHelper(),
             new quic::QuicQueueAlarmFactory(),
             std::make_unique<SansIoNetworkHelper>(send_queue),
@@ -399,11 +373,11 @@ class GoogleQuichePyMoqtClient : public quic::QuicClientBase {
     return static_cast<quic::QuicQueueAlarmFactory*>(alarm_factory());
   }
 
-  MoqtSpdyClientSession* client_session() {
+  WebTransportClientSession* client_session() {
     quic::QuicSession* session = quic::QuicClientBase::session();
     return session == nullptr
                ? nullptr
-               : absl::down_cast<MoqtSpdyClientSession*>(session);
+               : absl::down_cast<WebTransportClientSession*>(session);
   }
 
   bool EarlyDataAccepted() override {
@@ -434,7 +408,7 @@ class GoogleQuichePyMoqtClient : public quic::QuicClientBase {
   std::unique_ptr<quic::QuicSession> CreateQuicClientSession(
       const quic::ParsedQuicVersionVector& supported_versions,
       quic::QuicConnection* connection) override {
-    return std::make_unique<MoqtSpdyClientSession>(
+    return std::make_unique<WebTransportClientSession>(
         *config(), supported_versions, connection, server_id(), crypto_config());
   }
 };
@@ -654,7 +628,7 @@ struct quiche_py_moqt_client : public MoqtEventSink {
     if (status != QUICHE_PY_STATUS_OK) {
       return status;
     }
-    MoqtSpdyClientSession* session = client_->client_session();
+    WebTransportClientSession* session = client_->client_session();
     if (session == nullptr) {
       SetError("HTTP/3 session is unavailable");
       return QUICHE_PY_STATUS_ERROR;
@@ -665,8 +639,9 @@ struct quiche_py_moqt_client : public MoqtEventSink {
     if (!session->settings_received()) {
       return QUICHE_PY_STATUS_WOULD_BLOCK;
     }
-    if (!session->SupportsWebTransport()) {
-      SetError("QUIC server does not support WebTransport");
+    const absl::StatusOr<absl::string_view> protocol = session->ConnectProtocol();
+    if (!protocol.ok()) {
+      SetError(std::string(protocol.status().message()));
       return QUICHE_PY_STATUS_ERROR;
     }
     if (!session->CanOpenNextOutgoingBidirectionalStream()) {
@@ -682,7 +657,7 @@ struct quiche_py_moqt_client : public MoqtEventSink {
     headers[":authority"] = server_name_;
     headers[":path"] = path_;
     headers[":method"] = "CONNECT";
-    headers[":protocol"] = "webtransport";
+    headers[":protocol"] = *protocol;
     // 最新の draft-22 を優先し、draft-18 のサーバーにも接続できるようにする。
     std::vector<std::string> subprotocols = {std::string(moqt::kDraft22),
                                              std::string(moqt::kDraft18)};

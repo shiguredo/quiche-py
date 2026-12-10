@@ -1,10 +1,11 @@
-"""webtransport-py の h3 サーバーに対する WebTransport over HTTP/3 相互運用テスト。
+"""webtransport-py の h3 サーバーに対する WebTransport over HTTP/3 draft-17 の相互運用テスト。
 
 quiche-py はクライアント実装しか提供しないため、相手サーバーとして
 webtransport-py の h3.Server を利用し、実際の UDP 通信で相互運用を検証する。
 モック・スタブは使わない。
 """
 
+import pytest
 from e2e_support import read_until_fin_async
 
 import quiche
@@ -24,12 +25,27 @@ async def _connect(port: int) -> quiche.AsyncWebTransportClient:
     return client
 
 
-async def test_session_ready(wt_server: int) -> None:
-    """webtransport-py サーバーとの間で WebTransport セッションが確立できることを確認する。"""
+async def test_draft17_session_ready(wt_server: int) -> None:
+    """draft-17 の CONNECT だけを受け付ける相手とセッションを確立できることを確認する。"""
     client = await _connect(wt_server)
     try:
         assert client.is_connected() is True
         assert client.is_session_ready() is True
+    finally:
+        await client.close()
+
+
+async def test_draft17_requires_reset_stream_at(wt_server_without_reset_stream_at: int) -> None:
+    """reset_stream_at を広告しない draft-17 サーバーへの接続を拒否することを確認する。"""
+    client = quiche.AsyncWebTransportClient(
+        "127.0.0.1", wt_server_without_reset_stream_at, verify_peer=False
+    )
+    try:
+        # draft-ietf-webtrans-http3-17 Section 3.1 の必須パラメーターが未成立なら、
+        # CONNECT の応答待ちではなく要件違反として失敗する。
+        with pytest.raises(RuntimeError, match="draft-17 requires RESET_STREAM_AT"):
+            await client.connect(path="/webtransport", timeout=10.0)
+        assert client.is_session_ready() is False
     finally:
         await client.close()
 
