@@ -68,10 +68,8 @@ class WebTransportClientSession final : public quic::QuicSpdyClientSession {
           "WebTransport draft-17 requires SETTINGS_ENABLE_CONNECT_PROTOCOL=1 "
           "from the peer");
     }
-    const quic::QuicConfig& quic_config = *config();
-    if (quic_config.GetMaxDatagramFrameSizeToSend() == 0 ||
-        !quic_config.HasReceivedMaxDatagramFrameSize() ||
-        quic_config.ReceivedMaxDatagramFrameSize() == 0) {
+    if (local_max_datagram_frame_size_ == 0 ||
+        peer_max_datagram_frame_size_ == 0) {
       return absl::FailedPreconditionError(
           "WebTransport draft-17 requires max_datagram_frame_size > 0 at both "
           "endpoints");
@@ -108,6 +106,22 @@ class WebTransportClientSession final : public quic::QuicSpdyClientSession {
     return quic::QuicSpdyClientSession::OnSettingsFrame(frame, wire_order);
   }
 
+  void OnConfigNegotiated() override {
+    // QuicSession::config() はハンドシェイク完了後に破棄され、SETTINGS を
+    // 受信して CONNECT を送る時点では参照できない。draft-17 の判定に必要な
+    // トランスポートパラメーターは交渉時点で控えておく。
+    const quic::QuicConfig& quic_config = *config();
+    local_max_datagram_frame_size_ =
+        quic_config.GetMaxDatagramFrameSizeToSend();
+    peer_max_datagram_frame_size_ =
+        quic_config.HasReceivedMaxDatagramFrameSize()
+            ? quic_config.ReceivedMaxDatagramFrameSize()
+            : 0;
+    quic::QuicSpdyClientSession::OnConfigNegotiated();
+  }
+
+  uint64_t local_max_datagram_frame_size_ = 0;
+  uint64_t peer_max_datagram_frame_size_ = 0;
   bool peer_enabled_extended_connect_ = false;
 };
 
