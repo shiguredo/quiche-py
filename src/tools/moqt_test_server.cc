@@ -211,18 +211,6 @@ class StaticTrackPublisher : public moqt::MoqtTrackPublisher {
     return std::make_unique<SingleObjectFetchTask>(std::move(object));
   }
 
-  std::unique_ptr<moqt::MoqtFetchTask> RelativeFetch(
-      uint64_t /*group_diff*/, moqt::MoqtGroupOrder /*order*/,
-      moqt::FetchResponseCallback /*callback*/) override {
-    return nullptr;
-  }
-
-  std::unique_ptr<moqt::MoqtFetchTask> AbsoluteFetch(
-      uint64_t /*group*/, moqt::MoqtGroupOrder /*order*/,
-      moqt::FetchResponseCallback /*callback*/) override {
-    return nullptr;
-  }
-
  private:
   static moqt::FullTrackName ParseTrackName(const std::string& name) {
     absl::StatusOr<moqt::FullTrackName> parsed = moqt::FullTrackName::Parse(name);

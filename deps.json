@@ -1,6 +1,6 @@
 {
   "quiche": {
     "repository": "https://github.com/google/quiche",
-    "ref": "f1726ae9f95f9b46f5914b1e92d1f49d5429ace2"
+    "ref": "27c170c2ecafd645a26f273f7efcb78f604ebac5"
   }
 }

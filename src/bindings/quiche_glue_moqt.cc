@@ -295,18 +295,6 @@ class PyMoqtTrackPublisher : public moqt::MoqtTrackPublisher {
     return nullptr;
   }
 
-  std::unique_ptr<moqt::MoqtFetchTask> RelativeFetch(
-      uint64_t /*group_diff*/, moqt::MoqtGroupOrder /*order*/,
-      moqt::FetchResponseCallback /*callback*/) override {
-    return nullptr;
-  }
-
-  std::unique_ptr<moqt::MoqtFetchTask> AbsoluteFetch(
-      uint64_t /*group*/, moqt::MoqtGroupOrder /*order*/,
-      moqt::FetchResponseCallback /*callback*/) override {
-    return nullptr;
-  }
-
  private:
   moqt::FullTrackName track_name_;
   std::vector<PyMoqtObject> objects_;
